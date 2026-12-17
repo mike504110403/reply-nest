@@ -1,0 +1,8 @@
+*.exe
+*.log
+*.bak
+*.tmp
+.codex/ledger.md
+.codex/wip.md
+.codex/rejection-log.md
+YamlDotNet.dll
