@@ -1,0 +1,481 @@
+//! Trigger verification and text insertion. Run on a worker, never in the hook.
+use std::{
+    mem::{size_of, zeroed},
+    ptr::{copy_nonoverlapping, null, null_mut},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use windows::Win32::{System::Com::*, UI::Accessibility::*};
+use windows_sys::{
+    w,
+    Win32::{
+        Foundation::{GlobalFree, HWND},
+        System::{DataExchange::*, Memory::*},
+        UI::{
+            Controls::{EM_GETPASSWORDCHAR, EM_GETSEL, EM_REPLACESEL, EM_SETSEL},
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
+    },
+};
+
+pub fn expand(target: isize, key: &str, body: &str, valid: impl Fn() -> bool) -> bool {
+    if !key.starts_with(':') || !(2..=33).contains(&key.len()) || !key.is_ascii() {
+        return false;
+    }
+    replace(target, Some(key), body, valid, None)
+}
+
+// Retain the original UIA control across the popup, even for shared HWNDs.
+pub struct Origin {
+    element: Option<IUIAutomationElement>,
+    _com: Option<Com>,
+}
+fn standard(field: HWND) -> Option<bool> {
+    let mut name = [0u16; 128];
+    let n = unsafe { GetClassNameW(field, name.as_mut_ptr(), name.len() as i32) };
+    if n <= 0 {
+        return None;
+    }
+    let class = String::from_utf16_lossy(&name[..n as usize]).to_ascii_lowercase();
+    Some(class == "edit" || class.starts_with("windowsforms10.edit."))
+}
+pub fn capture() -> Option<Origin> {
+    let field = focus();
+    if standard(field)? {
+        return writable(field).then_some(Origin {
+            element: None,
+            _com: None,
+        });
+    }
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return None;
+        }
+        let com = Com;
+        let client: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let element = client.GetFocusedElement().ok()?;
+        verify(&element, None).ok()?.then_some(Origin {
+            element: Some(element),
+            _com: Some(com),
+        })
+    }
+}
+pub fn insert(target: isize, body: &str, valid: impl Fn() -> bool, origin: &Origin) -> bool {
+    replace(target, None, body, valid, Some(origin))
+}
+
+fn focus() -> HWND {
+    unsafe {
+        let mut info: GUITHREADINFO = zeroed();
+        info.cbSize = size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(0, &mut info) != 0 {
+            info.hwndFocus
+        } else {
+            null_mut()
+        }
+    }
+}
+fn replace(
+    target: isize,
+    key: Option<&str>,
+    body: &str,
+    valid: impl Fn() -> bool,
+    origin: Option<&Origin>,
+) -> bool {
+    let start = Instant::now();
+    let field = focus();
+    if field.is_null() || target == 0 || body.is_empty() || body.contains('\0') {
+        return false;
+    }
+    let ready = || unsafe {
+        valid()
+            && GetForegroundWindow() as isize == target
+            && field == focus()
+            && ![VK_LBUTTON, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+                .iter()
+                .any(|&vk| GetAsyncKeyState(vk as i32) < 0)
+            && start.elapsed() < Duration::from_millis(900)
+    };
+    if !ready() {
+        return false;
+    }
+    match standard(field) {
+        Some(true) if origin.is_none_or(|o| o.element.is_none()) => {
+            edit(field, key, body, ready).is_some()
+        }
+        Some(false) if origin.is_none_or(|o| o.element.is_some()) => {
+            automation(key, body, ready, origin.and_then(|o| o.element.as_ref()))
+        }
+        _ => false,
+    }
+}
+
+fn payload(body: &str) -> Vec<u16> {
+    body.replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+// Use only system-marshalled messages below WM_USER for cross-process calls.
+fn send(h: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
+    let mut result = 0;
+    unsafe {
+        (SendMessageTimeoutW(
+            h,
+            msg,
+            w,
+            l,
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            90,
+            &mut result,
+        ) != 0)
+            .then_some(result)
+    }
+}
+fn writable(h: HWND) -> bool {
+    unsafe {
+        GetWindowLongW(h, GWL_STYLE) & (ES_PASSWORD | ES_READONLY) == 0
+            && IsWindowEnabled(h) != 0
+            && send(h, EM_GETPASSWORDCHAR, 0, 0) == Some(0)
+    }
+}
+fn selection(h: HWND) -> Option<(usize, usize)> {
+    let sel = send(h, EM_GETSEL, 0, 0)? as u32;
+    (sel != u32::MAX).then_some(((sel & 0xffff) as usize, (sel >> 16) as usize))
+}
+fn before(h: HWND, key: &[u16]) -> Option<(usize, usize)> {
+    let (pos, end) = selection(h)?;
+    if pos != end || pos < key.len() || !writable(h) {
+        return None;
+    }
+    let mut text = vec![0u16; end + 1];
+    let begin = pos - key.len();
+    (send(h, WM_GETTEXT, text.len(), text.as_mut_ptr() as isize)? == end
+        && text[begin..end] == *key)
+        .then_some((begin, end))
+}
+fn edit(h: HWND, key: Option<&str>, body: &str, ready: impl Fn() -> bool) -> Option<()> {
+    let text = payload(body);
+    if !writable(h) || !ready() {
+        return None;
+    }
+    let range = if let Some(key) = key {
+        let key: Vec<_> = key.encode_utf16().collect();
+        let (begin, end) = before(h, &key).or_else(|| {
+            // The hook can run before the receiving window processes WM_CHAR.
+            // Allow WM_CHAR to run before falling back to a timed retry.
+            std::thread::yield_now();
+            if ready() {
+                if let Some(range) = before(h, &key) {
+                    return Some(range);
+                }
+            }
+            sleep(Duration::from_millis(5));
+            if ready() {
+                before(h, &key)
+            } else {
+                None
+            }
+        })?;
+        if !ready() || before(h, &key) != Some((begin, end)) || !ready() {
+            return None;
+        }
+        send(h, EM_SETSEL, begin, end as isize)?;
+        (begin, end)
+    } else {
+        selection(h)?
+    };
+    if selection(h)? != range {
+        return None;
+    }
+    if !writable(h) || !ready() {
+        // Do not leave a trigger selected if a new key invalidated this request.
+        if key.is_some() && selection(h) == Some(range) {
+            send(h, EM_SETSEL, range.1, range.1 as isize);
+        }
+        return None;
+    }
+    send(h, EM_REPLACESEL, 1, text.as_ptr() as isize)?;
+    Some(())
+}
+
+// UI Automation can distinguish multiple input elements hosted by one HWND.
+unsafe fn verify(element: &IUIAutomationElement, key: Option<&str>) -> windows::core::Result<bool> {
+    if element.CurrentIsPassword()?.as_bool()
+        || !element.CurrentIsEnabled()?.as_bool()
+        || !element.CurrentHasKeyboardFocus()?.as_bool()
+    {
+        return Ok(false);
+    }
+    let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId);
+    if let Ok(ref v) = value {
+        if v.CurrentIsReadOnly()?.as_bool() {
+            return Ok(false);
+        }
+    }
+    let text = match element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+        Ok(text) => text,
+        Err(_) => return Ok(value.is_ok() && key.is_none()),
+    };
+    let selections = text.GetSelection()?;
+    if selections.Length()? != 1 {
+        return Ok(false);
+    }
+    let range = selections.GetElement(0)?;
+    let readonly = range.GetAttributeValue(UIA_IsReadOnlyAttributeId)?;
+    if bool::try_from(&readonly).unwrap_or(value.is_err()) {
+        return Ok(false);
+    }
+    let Some(key) = key else {
+        return Ok(true);
+    };
+    if range.CompareEndpoints(
+        TextPatternRangeEndpoint_Start,
+        &range,
+        TextPatternRangeEndpoint_End,
+    )? != 0
+    {
+        return Ok(false);
+    }
+    let len = key.len() as i32;
+    if range.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -len)? != -len {
+        return Ok(false);
+    }
+    Ok(range
+        .GetText(len + 1)?
+        .as_wide()
+        .iter()
+        .copied()
+        .eq(key.encode_utf16()))
+}
+
+struct Com;
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+fn automation(
+    key: Option<&str>,
+    body: &str,
+    ready: impl Fn() -> bool,
+    original: Option<&IUIAutomationElement>,
+) -> bool {
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return false;
+        }
+        let _com = Com;
+        let Ok(client): windows::core::Result<IUIAutomation> =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        else {
+            return false;
+        };
+        let Ok(element) = client.GetFocusedElement() else {
+            return false;
+        };
+        if !ready() {
+            return false;
+        }
+        if let Some(old) = original {
+            if !client
+                .CompareElements(old, &element)
+                .is_ok_and(|same| same.as_bool())
+            {
+                return false;
+            }
+        }
+        if !verify(&element, key).unwrap_or(false) {
+            if key.is_none() || !ready() {
+                return false;
+            }
+            sleep(Duration::from_millis(22));
+            if !ready() || !verify(&element, key).unwrap_or(false) {
+                return false;
+            }
+        }
+        if !ready() {
+            return false;
+        }
+        let Some(sequence) = copy_sequence(body) else {
+            return false;
+        };
+        // Recheck both text and focus after clipboard work before sending any keys.
+        let Ok(now) = client.GetFocusedElement() else {
+            return false;
+        };
+        if !client
+            .CompareElements(&element, &now)
+            .is_ok_and(|same| same.as_bool())
+            || !verify(&now, key).unwrap_or(false)
+            || !ready()
+        {
+            return false;
+        }
+        let mut keys = Vec::new();
+        for _ in 0..key.map_or(0, str::len) {
+            keys.push(stroke(VK_BACK, false));
+            keys.push(stroke(VK_BACK, true));
+        }
+        keys.extend([
+            stroke(VK_CONTROL, false),
+            stroke(VK_V, false),
+            stroke(VK_V, true),
+            stroke(VK_CONTROL, true),
+        ]);
+        sequence == GetClipboardSequenceNumber()
+            && ready()
+            && SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32)
+                == keys.len() as u32
+    }
+}
+fn stroke(code: u16, up: bool) -> INPUT {
+    unsafe {
+        let mut input: INPUT = zeroed();
+        input.r#type = INPUT_KEYBOARD;
+        input.Anonymous.ki.wVk = code;
+        input.Anonymous.ki.dwFlags = if up { KEYEVENTF_KEYUP } else { 0 };
+        input
+    }
+}
+
+pub fn copy(body: &str) -> bool {
+    copy_sequence(body).is_some()
+}
+fn copy_sequence(body: &str) -> Option<u32> {
+    if body.is_empty() || body.contains('\0') {
+        return None;
+    }
+    let text = payload(body);
+    unsafe {
+        // EmptyClipboard requires an owner. Never assign ownership to another app.
+        let owner = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if owner.is_null() {
+            return None;
+        }
+        let ok = publish(owner, &text);
+        DestroyWindow(owner);
+        ok
+    }
+}
+unsafe fn publish(owner: HWND, text: &[u16]) -> Option<u32> {
+    const CF_UNICODETEXT: u32 = 13;
+    let block = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(text));
+    if block.is_null() {
+        return None;
+    }
+    let data = GlobalLock(block) as *mut u16;
+    if data.is_null() {
+        GlobalFree(block);
+        return None;
+    }
+    copy_nonoverlapping(text.as_ptr(), data, text.len());
+    GlobalUnlock(block);
+    if OpenClipboard(owner) == 0 {
+        sleep(Duration::from_millis(10));
+        if OpenClipboard(owner) == 0 {
+            GlobalFree(block);
+            return None;
+        }
+    }
+    let ok = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, block).is_null();
+    let sequence = ok.then(|| GetClipboardSequenceNumber());
+    CloseClipboard();
+    // On success the system owns this allocation.
+    if !ok {
+        GlobalFree(block);
+    }
+    sequence
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::Controls::{EM_SETPASSWORDCHAR, EM_SETREADONLY};
+
+    #[test]
+    fn hidden_edit_checks_selection_case_password_and_multiline() {
+        unsafe {
+            // This EDIT never takes focus, sends input or accesses the clipboard.
+            let h = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                w!("前:Tk後"),
+                WS_POPUP | ES_MULTILINE as u32,
+                0,
+                0,
+                300,
+                100,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!h.is_null());
+            let contents = || {
+                let mut text = [0u16; 128];
+                let n = send(h, WM_GETTEXT, text.len(), text.as_mut_ptr() as isize).unwrap();
+                String::from_utf16(&text[..n]).unwrap()
+            };
+            send(h, EM_SETSEL, 1, 4).unwrap();
+            assert_eq!(edit(h, Some(":Tk"), "wrong", || true), None);
+            send(h, EM_SETSEL, 4, 4).unwrap();
+            assert_eq!(edit(h, Some(":tk"), "wrong", || true), None);
+            assert_eq!(edit(h, Some(":Tk"), "wrong", || false), None);
+            assert_eq!(
+                edit(h, Some(":Tk"), "wrong", || selection(h) != Some((1, 4))),
+                None
+            );
+            assert_eq!(selection(h), Some((4, 4)));
+            send(h, EM_SETREADONLY, 1, 0).unwrap();
+            assert_eq!(edit(h, None, "wrong", || true), None);
+            send(h, EM_SETREADONLY, 0, 0).unwrap();
+            assert_eq!(contents(), "前:Tk後");
+            assert_eq!(
+                edit(h, Some(":Tk"), "句，點！\n二\r\n三", || true),
+                Some(())
+            );
+            assert_eq!(contents(), "前句，點！\r\n二\r\n三後");
+            send(h, EM_SETSEL, 0, 1).unwrap();
+            assert_eq!(edit(h, None, "新", || true), Some(()));
+            assert_eq!(contents(), "新句，點！\r\n二\r\n三後");
+            DestroyWindow(h);
+
+            let h = CreateWindowExW(
+                0,
+                w!("EDIT"),
+                w!(":Tk"),
+                WS_POPUP,
+                0,
+                0,
+                300,
+                100,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!h.is_null());
+            send(h, EM_SETPASSWORDCHAR, 42, 0).unwrap();
+            assert_eq!(edit(h, None, "wrong", || true), None);
+            DestroyWindow(h);
+        }
+    }
+}

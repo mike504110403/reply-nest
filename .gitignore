@@ -6,3 +6,5 @@
 .codex/wip.md
 .codex/rejection-log.md
 YamlDotNet.dll
+
+/target/

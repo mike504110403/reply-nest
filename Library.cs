@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -10,8 +10,10 @@ class Phrase {
  public override string ToString(){return Key+"    "+Title;}
 }
 class Library {
- public static string Live=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),@"ReplyNest\phrases.yml");
+ public static string Live=Path.Combine(Environment.GetEnvironmentVariable("APPDATA"),@"ReplyNest\phrases.yml");
  readonly string path;
+ public bool IsLive{get{return path==Live;}}
+ public event Action Saved;
  string original;
  public List<Phrase> Rows=new List<Phrase>();
  static JavaScriptSerializer json=new JavaScriptSerializer();
@@ -39,7 +41,7 @@ class Library {
  public static Library Open(){
   Directory.CreateDirectory(Path.GetDirectoryName(Live));
   var lib=new Library(Live);
-  var legacy=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),@"espanso\match\replynest.yml");
+  var legacy=Path.Combine(Environment.GetEnvironmentVariable("APPDATA"),@"espanso\match\replynest.yml");
   if(!File.Exists(Live)&&File.Exists(legacy))lib.AddMany(new Library(legacy).Rows);
   return lib;
  }
@@ -87,5 +89,6 @@ class Library {
   File.WriteAllText(tmp,data,new UTF8Encoding(false));
   if(original==null)File.Move(tmp,path);else File.Replace(tmp,path,path+".bak");
   original=data; Rows=copy; PinnedCount=pins;
+  if(Saved!=null)Saved();
  }
 }

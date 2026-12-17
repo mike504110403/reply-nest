@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows.Forms;
 partial class Desk {
  bool LeaveEdit(){return !dirty||MessageBox.Show("放棄尚未儲存的修改？", "話術庫",MessageBoxButtons.YesNo)==DialogResult.Yes;}
@@ -11,7 +11,6 @@ partial class Desk {
   if(target!=null&&list.Items.Contains(target))list.SelectedItem=target;list.EndUpdate();busy=false;list.Invalidate();
  }
  void ShowRow(Phrase p){
-  if(engine!=null)engine.Load(lib.Rows);
   current=p;remove.Enabled=p!=null;key.Text=p==null?String.Empty:p.Key.Substring(1);title.Text=p==null?String.Empty:p.Title;body.Text=p==null?String.Empty:p.Body;
   heading.Text=p==null?"新增話術":"編輯話術";
   characters.Text=body.TextLength+" 字";
@@ -32,8 +31,12 @@ partial class Desk {
    using(var src=typeof(Desk).Assembly.GetManifestResourceStream("YamlDotNet.dll"))
    using(var ms=new System.IO.MemoryStream()){src.CopyTo(ms);return System.Reflection.Assembly.Load(ms.ToArray());}
   };
-  bool created;using(var mutex=new System.Threading.Mutex(true,"Local\\ReplyNestV1",out created)){
-   if(!created){RaiseExisting();return;}
+  if(Array.IndexOf(Environment.GetCommandLineArgs(),"--startup")>=0){
+   try{ConfigureStartup();}catch(Exception e){MessageBox.Show(e.Message,"登入時啟動");}return;
+  }
+  if(Core==IntPtr.Zero){MessageBox.Show("請從 ReplyNest.exe 開啟話術窩。");return;}
+  bool created;using(var mutex=new System.Threading.Mutex(true,"Local\\ReplyNestEditor2",out created)){
+   if(!created){PostMessage(new IntPtr(65535),Restore,IntPtr.Zero,IntPtr.Zero);return;}
    try{var library=Library.Open();Application.Run(new Desk(library));}catch(Exception e){MessageBox.Show(e.Message,"無法開啟話術庫");}
   }
  }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Diagnostics;
 using System.Windows.Forms;
@@ -10,6 +10,8 @@ class Bench{
  static void Pause(int ms){var w=Stopwatch.StartNew();while(w.ElapsedMilliseconds<ms){Application.DoEvents();MsgWaitForMultipleObjectsEx(0,IntPtr.Zero,1,0x04ff,4);}}
  static void Press(byte key){keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);}
  [STAThread]static void Main(){
+  if(Environment.GetEnvironmentVariable("REPLYNEST_BENCH")!="1"){Console.WriteLine("Start both processes with REPLYNEST_BENCH=1");Environment.ExitCode=1;return;}
+  Environment.ExitCode=1;
   var row=new Library(Library.Live).Rows.FirstOrDefault(x=>x.Key==":01");
   if(row==null||row.Body!="您好，很高興為您服務！"||Process.GetProcessesByName("espansod").Length!=0){Console.WriteLine("Missing demo or another engine running");return;}
   var proc=Process.GetProcessesByName("ReplyNest").Single();
@@ -24,7 +26,7 @@ class Bench{
   Console.WriteLine("foreground {0} form {1} focused {2}",GetForegroundWindow(),f.Handle,t.Focused);
   var start=proc.TotalProcessorTime;clock.Restart();
   for(int i=0;i<30;i++){
-   t.Clear();Pause(120);int gap=i<15?60:15;
+   t.Clear();Pause(25);int gap=i<15?60:15;
    if(!t.Focused||GetForegroundWindow()!=f.Handle){Console.WriteLine("focus lost");return;}
    keybd_event(16,42,0,UIntPtr.Zero);Press(186);keybd_event(16,42,2,UIntPtr.Zero);Pause(gap);
    if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":"){Console.WriteLine("prefix missed");return;}
@@ -32,10 +34,11 @@ class Bench{
    if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":0"){Console.WriteLine("second key missed");return;}
    var sw=Stopwatch.StartNew();Press(49);
    while(t.Text!=row.Body&&sw.ElapsedMilliseconds<900){Application.DoEvents();if(t.Text!=row.Body)MsgWaitForMultipleObjectsEx(0,IntPtr.Zero,10,0x04ff,4);}
-   double elapsed=sw.Elapsed.TotalMilliseconds;Pause(70);
+   double elapsed=sw.Elapsed.TotalMilliseconds;Pause(20);
    if(t.Text!=row.Body){Console.WriteLine("miss length {0}",t.TextLength);return;}
    Console.WriteLine("{0} ok {1:F2}",i,elapsed);
   }
+  Environment.ExitCode=0;
   proc.Refresh();Console.WriteLine("CPU {0} ms in {1}",(proc.TotalProcessorTime-start).TotalMilliseconds,clock.ElapsedMilliseconds);
  }
 }

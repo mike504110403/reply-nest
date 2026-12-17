@@ -1,102 +1,118 @@
-﻿using System;
-using System.IO;
-using System.Drawing;
+using System;
 using System.Diagnostics;
-using System.Linq;
-using System.Windows.Forms;
+using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
 partial class Desk {
  Panel sidePanel;
- Expansion engine;
- NotifyIcon tray;
- bool exiting,registered;
  SwitchButton toggle;
- SwitchItem toggleMenu;
- Icon normalIcon,pauseIcon;
- Timer guard;
- [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,uint key);
- [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr hwnd,int id);
- [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
- static readonly int RestoreMessage=RegisterWindowMessage("ReplyNest.Restore.1");
- [DllImport("user32.dll")]static extern int RegisterWindowMessage(string name);
- [DllImport("user32.dll")]static extern bool PostMessage(IntPtr h,int msg,IntPtr a,IntPtr b);
- static void RaiseExisting(){PostMessage(new IntPtr(65535),RestoreMessage,IntPtr.Zero,IntPtr.Zero);}
+ bool running;
+ const int Reload=0x8004, Toggle=0x8005, Query=0x8006, SearchCopy=0x8008;
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string name,string title);
+ [DllImport("user32.dll")]static extern bool PostMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int RegisterWindowMessage(string name);
+ [DllImport("user32.dll")]static extern IntPtr SendMessageTimeout(IntPtr h,int msg,IntPtr w,IntPtr l,int flags,int timeout,out IntPtr result);
+ [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+ [DllImport("user32.dll")]static extern bool AllowSetForegroundWindow(uint pid);
+ static void OpenCopySearch(){
+  var h=Core;
+  uint pid;
+  if(h==IntPtr.Zero||GetWindowThreadProcessId(h,out pid)==0||pid==0)return;
+  AllowSetForegroundWindow(pid);
+  PostMessage(h,SearchCopy,IntPtr.Zero,IntPtr.Zero);
+ }
+ static readonly int Restore=RegisterWindowMessage("ReplyNest.Editor.Restore.2");
+ static IntPtr Core {get{return FindWindow("ReplyNest.Core.2",null);}}
+ static void Notify(int msg){
+  var h=Core;
+  if(h!=IntPtr.Zero)PostMessage(h,msg,IntPtr.Zero,IntPtr.Zero);
+ }
  protected override void WndProc(ref Message m){
-  if(m.Msg==RestoreMessage&&RestoreMessage!=0&&tray!=null)RestoreDesk();
-  if(m.Msg==0x312&&m.WParam.ToInt32()==81&&engine!=null)Picker();
+  if(m.Msg==Restore&&Restore!=0&&Visible&&Enabled){
+   WindowState=FormWindowState.Normal;Activate();BringToFront();
+   if(m.WParam.ToInt32()==3)BeginInvoke((Action)ImportRows);
+  }
   base.WndProc(ref m);
  }
- void RestoreDesk(){Show();WindowState=FormWindowState.Normal;Activate();BringToFront();}
- static bool OtherEngine(){
-  foreach(var p in Process.GetProcessesByName("espansod"))using(p){
-   try{if(p.SessionId==Process.GetCurrentProcess().SessionId)return true;}catch(InvalidOperationException){}
-  }
-  return false;
- }
- void SetRunning(bool on){
-  string reason="";
-  if(on&&OtherEngine()){on=false;reason="Espanso 正在執行，請先關閉";}
-  try{if(on)engine.Start();else engine.Stop();}catch(Exception e){reason=e.Message;}
-  toggle.Checked=toggleMenu.Checked=engine.Running;
-  toggle.AccessibleDescription=toggleMenu.AccessibleDescription=engine.Running?"已啟用，按一下暫停":"已暫停，按一下啟用";
-  tray.Icon=engine.Running?normalIcon:pauseIcon;
-  tray.Text=engine.Running?"ReplyNest · 展開中":"ReplyNest · 已暫停";
-  speed.Text=engine.Running?"— ms":"已暫停";
-  if(reason!=""){speed.Text=reason;tray.ShowBalloonTip(3000,"ReplyNest",reason,ToolTipIcon.Info);}
- }
- void InitTray(){
-  engine=new Expansion(this,delegate(string s){speed.Text=s;if(tray!=null)tray.ShowBalloonTip(2200,"ReplyNest",s,ToolTipIcon.Info);});
-  engine.Load(lib.Rows);
-  normalIcon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-  using(var stream=typeof(Desk).Assembly.GetManifestResourceStream("Paused.ico"))pauseIcon=new Icon(stream,32,32);
-  Icon=normalIcon;
-  var menu=new ContextMenuStrip{Font=Face(14),ShowImageMargin=false};
-  menu.Items.Add("開啟話術窩",null,delegate{RestoreDesk();});
-  lookup=new ToolStripMenuItem("搜尋話術");menu.Items.Add(lookup);
-  lookup.Click+=delegate{BeginInvoke((Action)delegate{Picker(true);});};
-  menu.Items.Add("批次匯入",null,delegate{RestoreDesk();ImportRows();});
-  menu.Items.Add(new ToolStripSeparator());
-  toggleMenu=new SwitchItem("自動展開");menu.Items.Add(toggleMenu);
-  toggleMenu.Click+=delegate{SetRunning(!engine.Running);};
-  var settings=new ToolStripMenuItem("設定");menu.Items.Add(settings);
-  var startup=new SwitchItem("登入時啟動");
+ static void ConfigureStartup(){
   string shortcut=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"ReplyNest.lnk");
-  startup.Checked=File.Exists(shortcut);settings.DropDownItems.Add(startup);
-  startup.Click+=delegate{
-   try{
-    dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-    dynamic link=shell.CreateShortcut(shortcut);
-    if(File.Exists(shortcut)){
-     if(!String.Equals((string)link.TargetPath,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase))throw new Exception("捷徑由其他程式建立。");
-     File.Delete(shortcut);
-    }else{link.TargetPath=Application.ExecutablePath;link.Arguments="--tray";link.Save();}
-    startup.Checked=File.Exists(shortcut);
-   }catch(Exception e){MessageBox.Show(e.Message);}
-  };
-  settings.DropDownItems.Add("開啟話術資料夾",null,delegate{Process.Start(Path.GetDirectoryName(Library.Live));});
+  string target=Path.Combine(Application.StartupPath,"ReplyNest.exe");
+  dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+  dynamic link=shell.CreateShortcut(shortcut);
+  if(File.Exists(shortcut)){
+   if(!String.Equals((string)link.TargetPath,target,StringComparison.OrdinalIgnoreCase))throw new Exception("捷徑由其他程式建立。");
+   File.Delete(shortcut);
+  }else{link.TargetPath=target;link.Arguments="--tray";link.Save();}
+ }
+ void SyncState(){
+  IntPtr result;
+  var h=Core;
+  bool on=h!=IntPtr.Zero&&SendMessageTimeout(h,Query,IntPtr.Zero,IntPtr.Zero,2,100,out result)!=IntPtr.Zero&&result.ToInt32()==2;
+  if(on!=running||toggle.Enabled!=(h!=IntPtr.Zero))DisplayState(on,h!=IntPtr.Zero);
+ }
+ void DisplayState(bool on,bool connected){
+  running=toggle.Checked=on;toggle.Enabled=connected;
+  toggle.AccessibleDescription=on?"已啟用，按一下暫停":"已暫停，按一下啟用";
+  speed.Text=on?"— ms":connected?"已暫停":"引擎未連線";
+ }
+ ContextMenuStrip editorMenu;
+ bool exitFromMenu;
+ void InitEditorMenu(SoftButton more){
+  var menu=editorMenu=new ContextMenuStrip{ShowImageMargin=false,AutoClose=true};
+  menu.Items.Add("開啟話術窩",null,delegate{search.Focus();});
+  var lookup=new ToolStripMenuItem("搜尋話術"){ShortcutKeyDisplayString="Ctrl+Alt+Space"};
+  menu.Items.Add(lookup);
+  lookup.Click+=delegate{BeginInvoke((Action)OpenCopySearch);};
+  menu.Items.Add("批次匯入",null,delegate{BeginInvoke((Action)ImportRows);});
   menu.Items.Add(new ToolStripSeparator());
-  menu.Items.Add("結束 ReplyNest",null,delegate{RestoreDesk();exiting=true;Close();});
+  var expand=new SwitchItem("自動展開");
+  menu.Items.Add(expand);
+  expand.Click+=delegate{Notify(Toggle);};
+  var settings=new ToolStripMenuItem("設定");
+  menu.Items.Add(settings);
+  var startup=new SwitchItem("登入時啟動");
+  settings.DropDownItems.Add(startup);
+  settings.DropDownOpening+=delegate{
+   startup.Checked=File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"ReplyNest.lnk"));
+  };
+  startup.Click+=delegate{BeginInvoke((Action)delegate{
+   try{ConfigureStartup();}catch(Exception e){MessageBox.Show(e.Message,"登入時啟動");}
+  });};
+  settings.DropDownItems.Add("開啟話術資料夾",null,delegate{
+   BeginInvoke((Action)delegate{Process.Start(Path.GetDirectoryName(Library.Live));});
+  });
+  menu.Items.Add(new ToolStripSeparator());
+  var quit=menu.Items.Add("結束 ReplyNest",null,delegate{
+   BeginInvoke((Action)delegate{exitFromMenu=true;Close();});
+  });
   StyleMenu((ToolStripDropDownMenu)settings.DropDown,176);
   StyleMenu(menu,224);
-  menu.Items[menu.Items.Count-1].ForeColor=Color.FromArgb(161,54,61);
-  tray=new NotifyIcon{ContextMenuStrip=menu,Icon=normalIcon,Text="ReplyNest",Visible=true};
-  tray.DoubleClick+=delegate{RestoreDesk();};
-  toggle=Put(sidePanel,new SwitchButton{Font=Face(14,true),ForeColor=Ink},20,571,121,40,"自動展開");
-  toggle.Click+=delegate{SetRunning(!engine.Running);};
-  var more=Btn(sidePanel,"選單 ▴",238,571,86,Mist,Ink);
-  more.Click+=delegate{menu.Show(more,more.Width-menu.Width,-menu.Height-4);};
-  registered=RegisterHotKey(Handle,81,0x4003,32);
-  lookup.ShortcutKeyDisplayString=registered?"Ctrl+Alt+Space":"快捷鍵已占用";
-  if(!registered){status.Text="快捷鍵已占用";shortcutText.Text="搜尋快捷鍵已占用，請改用選單";}
-  SetRunning(true);
-  guard=new Timer{Interval=15000};
-  guard.Tick+=delegate{if(engine.Running&&OtherEngine())SetRunning(true);};guard.Start();
-  Resize+=delegate{if(WindowState==FormWindowState.Minimized)Hide();};
-  FormClosing+=delegate(object o,FormClosingEventArgs e){
-   if(!exiting&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}
-   if(e.CloseReason==CloseReason.UserClosing&&!LeaveEdit()){e.Cancel=true;exiting=false;}
+  quit.ForeColor=Color.FromArgb(161,54,61);
+  more.Click+=delegate{
+   if(menu.Visible){menu.Close();return;}
+   expand.Checked=running;
+   expand.Enabled=lookup.Enabled=toggle.Enabled;
+   menu.Show(more,more.Width-menu.Width,-menu.Height-4);
   };
-  FormClosed+=delegate{guard.Dispose();if(registered)UnregisterHotKey(Handle,81);tray.Visible=false;tray.Dispose();menu.Dispose();engine.Dispose();pauseIcon.Dispose();normalIcon.Dispose();};
-  if(Environment.GetCommandLineArgs().Contains("--tray"))Hide();
+  Deactivate+=delegate{if(menu.Visible)menu.Close();};
+  FormClosed+=delegate{menu.Dispose();if(exitFromMenu)Notify(0x10);};
+ }
+ void InitTray(){
+  Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+  toggle=Put(sidePanel,new SwitchButton{Font=Face(14,true),ForeColor=Ink},20,571,121,40,"自動展開");
+  toggle.Click+=delegate{Notify(Toggle);};
+  var more=Btn(sidePanel,"選單 ▴",238,571,86,Mist,Ink);
+  InitEditorMenu(more);
+  FormClosing+=delegate(object o,FormClosingEventArgs e){if(!LeaveEdit()){exitFromMenu=false;e.Cancel=true;}};
+  if(lib.IsLive){
+   var sync=new Timer{Interval=350};
+   sync.Tick+=delegate{if(!editorMenu.Visible)SyncState();};sync.Start();
+   FormClosed+=delegate{sync.Dispose();};
+   lib.Saved+=delegate{Notify(Reload);};
+   Notify(Reload);DisplayState(false,false);SyncState();
+   if(Array.IndexOf(Environment.GetCommandLineArgs(),"--import")>=0)BeginInvoke((Action)ImportRows);
+  }else DisplayState(true,true);
  }
 }

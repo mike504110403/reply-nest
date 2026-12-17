@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
@@ -100,16 +100,16 @@ partial class Desk {
     timeout.Stop();expected=null;speed.Text=String.Format("已展開   ·   {0:F1} ms",watch.Elapsed.TotalMilliseconds);return;
    }
    var match=lib.Rows.FirstOrDefault(x=>text.EndsWith(x.Key,StringComparison.Ordinal));
-   if(match!=null&&engine!=null&&engine.Running){
+   if(match!=null&&running){
     BeginInvoke((Action)delegate{
-     if(engine.Running&&trial.Text.Replace("\r\n","\n")==text&&trial.SelectionStart==trial.TextLength){
+     if(running&&trial.Text.Replace("\r\n","\n")==text&&trial.SelectionStart==trial.TextLength){
       trial.Select(trial.TextLength-match.Key.Length,match.Key.Length);
       trial.SelectedText=match.Body.Replace("\r\n","\n").Replace("\n","\r\n");
      }
     });
     watch.Restart();expected=text.Substring(0,text.Length-match.Key.Length)+match.Body.Replace("\r\n","\n");
     timeout.Stop();timeout.Start();speed.Text="正在測試…";
-   }else if(expected==null&&text.Length==0&&engine!=null&&engine.Running)speed.Text="待測試  ·  — ms";
+   }else if(expected==null&&text.Length==0&&running)speed.Text="待測試  ·  — ms";
   };
  }
 }

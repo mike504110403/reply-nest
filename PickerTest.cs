@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -21,7 +21,7 @@ class PickerTest{
  [STAThread]static void Main(){
   app=Process.GetProcessesByName("ReplyNest").Single();
   var lib=new Library(Library.Live);
-  if(lib.Rows.Count!=2||lib.Rows[1].Key!=":01"||lib.Rows[1].Body!="您好，很高興為您服務！"){Console.WriteLine("Skipping, requires demo at index 1");return;}
+  if(lib.Rows.Count<2||lib.Rows[1].Key!=":01"||lib.Rows[1].Body!="您好，很高興為您服務！"){Console.WriteLine("Missing demo at index 1");Environment.ExitCode=1;return;}
   using(var f=new Form{Text="ReplyNest  搜尋測速",TopMost=false}){
    var t=new TextBox{Dock=DockStyle.Fill,Multiline=true,ImeMode=ImeMode.Disable};f.Controls.Add(t);
    f.Show();f.Activate();t.Focus();Pause(300);
@@ -29,14 +29,14 @@ class PickerTest{
     Func<bool> active=()=>GetForegroundWindow()==f.Handle&&t.Focused;
     Wait(active,24000);
     for(int round=0;round<2;round++){
-     if(!active())return;
+     if(!active())throw new Exception("Target lost focus");
      keybd_event(17,0,0,UIntPtr.Zero);keybd_event(18,0,0,UIntPtr.Zero);Press(32);
      keybd_event(18,0,2,UIntPtr.Zero);keybd_event(17,0,2,UIntPtr.Zero);
      Wait(Picker);Pause(250);
-     if(!Picker())return;
+     if(!Picker())throw new Exception("Picker lost focus");
      if(round==0){Press(27);Wait(active);if(t.Text!="")throw new Exception();Console.WriteLine("PASS escape + restore");}
      else{
-      Press(40);Pause(100);if(!Picker())return;Press(13);
+      Press(40);Pause(100);if(!Picker())throw new Exception("Picker lost focus");Press(13);
       Wait(()=>active()&&t.Text==lib.Rows[1].Body);
       Console.WriteLine("PASS down + enter + external punctuation");
      }

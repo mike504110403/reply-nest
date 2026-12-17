@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Windows.Forms;
 class MenuPaint:ToolStripProfessionalRenderer{
@@ -47,7 +47,7 @@ sealed class SwitchButton:CheckBox {
  }
 }
 partial class Desk{
- ToolStripMenuItem lookup;
+
  static void StyleMenu(ToolStripDropDownMenu menu,int width){
   menu.Renderer=new MenuPaint();menu.Padding=new Padding(3,5,3,5);menu.BackColor=Color.White;
   menu.ShowImageMargin=false;menu.ShowCheckMargin=false;menu.AutoSize=false;
