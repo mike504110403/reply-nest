@@ -50,6 +50,14 @@ class SetupTests {
    Check(Setup.Install(dir,programs,launch).Count==0&&!File.Exists(stale)&&File.Exists(keep)&&
      File.ReadAllText(Path.Combine(dir,"phrases.yml"))=="user copy","upgrade removes only owned remnants");
    File.WriteAllText(ui,"old manager");
+   File.WriteAllText(exe,"old engine");
+   var oldPairLink=File.ReadAllBytes(shortcut);
+   try{
+    Setup.Install(dir,programs,delegate{throw new IOException("pair launch failed");});
+    throw new Exception("pair launch should fail");
+   }catch(IOException e){Check(e.Message=="pair launch failed","injected paired upgrade failure");}
+   Check(File.ReadAllText(exe)=="old engine"&&File.ReadAllText(ui)=="old manager"&&
+    File.ReadAllBytes(shortcut).SequenceEqual(oldPairLink),"restore v0.2 engine, manager and shortcut");
    using(var locked=File.OpenRead(exe)){
     try{Setup.Install(dir,programs,launch);throw new Exception("locked upgrade should fail");}
     catch(IOException){Check(File.ReadAllText(ui)=="old manager","locked engine restores manager");}

@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Collections.Generic;
 using System.Threading;
 
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
 class Setup {
  // Stage each file beside its destination, including the shortcut on redirected profiles.
  class Change {
@@ -96,7 +96,7 @@ class Setup {
    bool silent=Array.Exists(args,x=>x=="--install");
    var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Programs\ReplyNest");
    bool upgrade=File.Exists(Path.Combine(dir,"ReplyNest.exe"));
-   string prompt=upgrade?"更新到 ReplyNest v0.2.0？舊版程式將被替換，保留現有話術和登入設定。":"安裝 ReplyNest v0.2.0？將建立開始功能表捷徑並啟動。";
+   string prompt=upgrade?"更新到 ReplyNest v0.2.1？舊版程式將被替換，保留現有話術和登入設定。":"安裝 ReplyNest v0.2.1？將建立開始功能表捷徑並啟動。";
    if(!silent&&MessageBox.Show(prompt,"ReplyNest 話術窩",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
    bool created;
    using(var gate=new Mutex(false,@"Local\ReplyNest.Setup",out created)){
