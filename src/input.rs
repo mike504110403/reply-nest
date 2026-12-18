@@ -333,11 +333,14 @@ fn automation(
                 == keys.len() as u32
     }
 }
+// Loop prevention only. This is not a trust signal.
+pub const INPUT_TAG: usize = 0x524e5354;
 fn stroke(code: u16, up: bool) -> INPUT {
     unsafe {
         let mut input: INPUT = zeroed();
         input.r#type = INPUT_KEYBOARD;
         input.Anonymous.ki.wVk = code;
+        input.Anonymous.ki.dwExtraInfo = INPUT_TAG;
         input.Anonymous.ki.dwFlags = if up { KEYEVENTF_KEYUP } else { 0 };
         input
     }
@@ -396,19 +399,45 @@ unsafe fn publish(owner: HWND, text: &[u16]) -> Option<u32> {
         }
     }
     let ok = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, block).is_null();
-    let sequence = ok.then(|| GetClipboardSequenceNumber());
-    CloseClipboard();
+    let closed = CloseClipboard() != 0;
     // On success the system owns this allocation.
     if !ok {
         GlobalFree(block);
+        return None;
     }
-    sequence
+    // CloseClipboard can add synthesized formats and advance the sequence.
+    // Sample first, then check our unique owner so a concurrent writer cannot
+    // become the baseline. The caller checks this sequence again before paste.
+    let sequence = GetClipboardSequenceNumber();
+    (closed && sequence != 0 && GetClipboardOwner() == owner).then_some(sequence)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::Controls::{EM_SETPASSWORDCHAR, EM_SETREADONLY};
+
+    #[test]
+    #[ignore = "replaces the desktop clipboard; run explicitly in a test session"]
+    fn clipboard_sequence_tracks_closed_publication() {
+        let first = copy_sequence("ReplyNest test").unwrap();
+        assert_eq!(first, unsafe { GetClipboardSequenceNumber() });
+        let next = copy_sequence("ReplyNest other").unwrap();
+        assert_ne!(next, first);
+        assert_eq!(next, unsafe { GetClipboardSequenceNumber() });
+    }
+
+    #[test]
+    fn every_paste_keystroke_is_tagged() {
+        for vk in [VK_BACK, VK_CONTROL, VK_V] {
+            for up in [true, false] {
+                assert_eq!(
+                    unsafe { stroke(vk, up).Anonymous.ki.dwExtraInfo },
+                    INPUT_TAG
+                );
+            }
+        }
+    }
 
     #[test]
     fn hidden_edit_checks_selection_case_password_and_multiline() {

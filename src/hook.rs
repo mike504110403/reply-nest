@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static EDITOR: AtomicU32 = AtomicU32::new(0);
 pub static SEARCH: AtomicBool = AtomicBool::new(false);
-static BENCH: AtomicBool = AtomicBool::new(false);
+
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 static LIB: OnceLock<RwLock<Arc<Library>>> = OnceLock::new();
 static JOBS: OnceLock<SyncSender<Job>> = OnceLock::new();
@@ -100,20 +100,38 @@ fn letter(k: u32, shift: bool, caps: bool) -> Option<u8> {
         _ => return None,
     })
 }
-fn key(k: u32) {
+// VK_PACKET carries a Unicode character rather than a keyboard-layout key.
+fn character(k: u32, scan: u32, shift: bool, caps: bool) -> Option<u8> {
+    if k == VK_PACKET as u32 {
+        return u8::try_from(scan)
+            .ok()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'-'));
+    }
+    if k == VK_OEM_1 as u32 && shift {
+        return Some(b':');
+    }
+    letter(k, shift, caps)
+}
+
+fn key(k: u32, scan: u32) {
     if matches!(k, 16 | 160 | 161) {
         return;
     }
     let serial = SERIAL.fetch_add(1, SeqCst) + 1;
     let old = STATE.take();
-    if !ACTIVE.load(SeqCst) || SEARCH.load(SeqCst) || (old.is_none() && k != 186) {
+    if !ACTIVE.load(SeqCst)
+        || SEARCH.load(SeqCst)
+        || (old.is_none() && k != VK_OEM_1 as u32 && k != VK_PACKET as u32)
+    {
         return;
     }
     if [1, 17, 18, 91, 92].into_iter().any(down) {
         return;
     }
-    let shift = down(16);
-    if k == 186 && shift {
+    let Some(c) = character(k, scan, down(16), unsafe { GetKeyState(20) } & 1 != 0) else {
+        return;
+    };
+    if c == b':' {
         if let Some(target) = Target::current().filter(|t| t.pid != EDITOR.load(SeqCst)) {
             STATE.set(Some(Progress {
                 target,
@@ -131,9 +149,6 @@ fn key(k: u32) {
     {
         return;
     }
-    let Some(c) = letter(k, shift, unsafe { GetKeyState(20) } & 1 != 0) else {
-        return;
-    };
     let Some(lib) = LIB.get().and_then(|l| l.try_read().ok()) else {
         return;
     };
@@ -157,20 +172,23 @@ fn key(k: u32) {
         }
     }
 }
+fn accepts_input(flags: u32, extra: usize) -> bool {
+    flags & LLKHF_LOWER_IL_INJECTED == 0
+        && (flags & LLKHF_INJECTED == 0 || extra != input::INPUT_TAG)
+}
+
 unsafe extern "system" fn callback(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0 && matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
         let event = &*(l as *const KBDLLHOOKSTRUCT);
-        if event.flags & LLKHF_INJECTED == 0 || BENCH.load(Relaxed) {
-            key(event.vkCode);
+        if accepts_input(event.flags, event.dwExtraInfo) {
+            key(event.vkCode, event.scanCode);
+        } else if event.flags & LLKHF_LOWER_IL_INJECTED != 0 {
+            invalidate();
         }
     }
     CallNextHookEx(null_mut(), code, w, l)
 }
 pub fn start(hwnd: isize) -> bool {
-    BENCH.store(
-        std::env::var("REPLYNEST_BENCH").as_deref() == Ok("1"),
-        Relaxed,
-    );
     let (tx, rx) = sync_channel::<Job>(1);
     if JOBS.set(tx).is_err() {
         return false;
@@ -220,6 +238,21 @@ pub fn start(hwnd: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_and_self_input() {
+        assert!(accepts_input(LLKHF_INJECTED, 0));
+        assert!(accepts_input(0, input::INPUT_TAG));
+        assert!(!accepts_input(LLKHF_INJECTED, input::INPUT_TAG));
+        assert!(!accepts_input(LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED, 0));
+        let packet = |scan| character(VK_PACKET as u32, scan, true, true);
+        assert_eq!(packet(58), Some(b':'));
+        assert_eq!(packet(65), Some(b'A'));
+        assert_eq!(packet(0xff1a), None);
+        assert_eq!(packet(0x013a), None);
+        assert_eq!(packet(32), None);
+        assert_eq!(character(186, 0, true, false), Some(b':'));
+        assert_eq!(character(186, 0, false, false), None);
+    }
     #[test]
     fn case_and_keys() {
         assert_eq!(letter(65, false, true), Some(b'A'));

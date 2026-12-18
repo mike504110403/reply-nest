@@ -10,7 +10,7 @@ class Bench{
  static void Pause(int ms){var w=Stopwatch.StartNew();while(w.ElapsedMilliseconds<ms){Application.DoEvents();MsgWaitForMultipleObjectsEx(0,IntPtr.Zero,1,0x04ff,4);}}
  static void Press(byte key){keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);}
  [STAThread]static void Main(){
-  if(Environment.GetEnvironmentVariable("REPLYNEST_BENCH")!="1"){Console.WriteLine("Start both processes with REPLYNEST_BENCH=1");Environment.ExitCode=1;return;}
+  if(Environment.GetEnvironmentVariable("REPLYNEST_BENCH")!="1"){Console.WriteLine("Start Bench.exe with REPLYNEST_BENCH=1");Environment.ExitCode=1;return;}
   Environment.ExitCode=1;
   var row=new Library(Library.Live).Rows.FirstOrDefault(x=>x.Key==":01");
   if(row==null||row.Body!="您好，很高興為您服務！"||Process.GetProcessesByName("espansod").Length!=0){Console.WriteLine("Missing demo or another engine running");return;}
