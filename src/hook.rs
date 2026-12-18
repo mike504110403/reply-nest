@@ -79,6 +79,7 @@ struct Progress {
     target: Target,
     node: usize,
     when: Instant,
+    switching: bool,
     serial: u64,
 }
 thread_local! {static STATE:Cell<Option<Progress>>=const{Cell::new(None)};}
@@ -124,8 +125,49 @@ fn modifier_only(k: u32) -> bool {
     .any(|vk| k == u32::from(vk))
 }
 
+// A layout switch may take several seconds. Keep only the trie node and
+// original target. Never refresh an expired prefix by repeatedly tapping Ctrl.
+const SWITCH_LIMIT: Duration = Duration::from_secs(15);
+impl Progress {
+    fn can_continue(self, serial: u64, now: Instant) -> bool {
+        let limit = if self.switching {
+            SWITCH_LIMIT
+        } else {
+            Duration::from_millis(3500)
+        };
+        self.serial.wrapping_add(1) == serial && now.duration_since(self.when) <= limit
+    }
+}
+
+fn switch_key(k: u32, ctrl: bool, alt: bool, win: bool) -> bool {
+    if k == u32::from(VK_SPACE) {
+        return !alt && (ctrl ^ win);
+    }
+    [
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LWIN,
+        VK_RWIN,
+        VK_IME_ON,
+        VK_IME_OFF,
+        VK_KANA,
+    ]
+    .into_iter()
+    .any(|vk| u32::from(vk) == k)
+}
+
 fn key(k: u32, scan: u32) {
     if modifier_only(k) {
+        if matches!(k, 16 | 160 | 161) {
+            if let Some(mut p) = STATE.take() {
+                p.switching = true;
+                STATE.set(Some(p));
+            }
+        }
         return;
     }
     let serial = SERIAL.fetch_add(1, SeqCst) + 1;
@@ -136,7 +178,24 @@ fn key(k: u32, scan: u32) {
     {
         return;
     }
-    if [1, 17, 18, 91, 92].into_iter().any(down) {
+    let ctrl = down(17);
+    let alt = down(18);
+    let win = down(91) || down(92);
+    if down(1) {
+        return;
+    }
+    if let Some(mut p) = old {
+        if switch_key(k, ctrl, alt, win) {
+            p.switching = true;
+            if p.can_continue(serial, Instant::now()) && Target::current() == Some(p.target) {
+                // Advance the prefix only. A queued replacement stays invalidated.
+                p.serial = serial;
+                STATE.set(Some(p));
+            }
+            return;
+        }
+    }
+    if ctrl || alt || win {
         return;
     }
     let Some(c) = character(k, scan, down(16), unsafe { GetKeyState(20) } & 1 != 0) else {
@@ -148,16 +207,14 @@ fn key(k: u32, scan: u32) {
                 target,
                 node: 0,
                 when: Instant::now(),
+                switching: false,
                 serial,
             }));
         }
         return;
     }
     let Some(p) = old else { return };
-    if p.serial + 1 != serial
-        || p.when.elapsed() > Duration::from_millis(3500)
-        || Target::current() != Some(p.target)
-    {
+    if !p.can_continue(serial, Instant::now()) || Target::current() != Some(p.target) {
         return;
     }
     let Some(lib) = LIB.get().and_then(|l| l.try_read().ok()) else {
@@ -178,6 +235,7 @@ fn key(k: u32, scan: u32) {
                 target: p.target,
                 node,
                 when: Instant::now(),
+                switching: false,
                 serial,
             }));
         }
@@ -249,6 +307,43 @@ pub fn start(hwnd: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layout_chords_do_not_include_search_or_editing() {
+        let space = u32::from(VK_SPACE);
+        assert!(switch_key(space, true, false, false));
+        assert!(switch_key(space, false, false, true));
+        assert!(!switch_key(space, false, false, false));
+        assert!(!switch_key(space, true, true, false));
+        for vk in [VK_LCONTROL, VK_RMENU, VK_LWIN, VK_IME_ON, VK_IME_OFF] {
+            assert!(switch_key(vk.into(), false, false, false));
+        }
+        for vk in [VK_LEFT, VK_TAB, VK_BACK, VK_DELETE, VK_V, VK_HOME] {
+            assert!(!switch_key(vk.into(), true, false, false));
+        }
+    }
+
+    #[test]
+    fn layout_switch_budget_is_bounded_and_respects_invalidation() {
+        let now = Instant::now();
+        let mut p = Progress {
+            target: Target {
+                top: 1,
+                field: 2,
+                pid: 3,
+            },
+            node: 1,
+            when: now,
+            serial: 41,
+            switching: false,
+        };
+        let later = now + Duration::from_secs(4);
+        assert!(!p.can_continue(42, later));
+        p.switching = true;
+        assert!(p.can_continue(42, later));
+        assert!(!p.can_continue(43, later));
+        assert!(!p.can_continue(42, now + Duration::from_secs(16)));
+    }
+
     #[test]
     fn lock_sync_preserves_progress_but_navigation_cancels() {
         for vk in [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_LSHIFT] {

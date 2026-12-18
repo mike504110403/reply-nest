@@ -32,6 +32,12 @@ class Bench{
    if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":"){Console.WriteLine("prefix missed");return;}
    Press(48);Pause(gap);
    if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":0"){Console.WriteLine("second key missed");return;}
+   if(i==0 && Environment.GetEnvironmentVariable("REPLYNEST_IME_TEST")=="1"){
+    keybd_event(17,29,0,UIntPtr.Zero);Press(16);keybd_event(17,29,2,UIntPtr.Zero);
+    Pause(4000);
+    if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":0"){Console.WriteLine("switch changed target");return;}
+    Console.WriteLine("resume after Ctrl+Shift and 4s pause");
+   }
    var sw=Stopwatch.StartNew();Press(49);
    while(t.Text!=row.Body&&sw.ElapsedMilliseconds<900){Application.DoEvents();if(t.Text!=row.Body)MsgWaitForMultipleObjectsEx(0,IntPtr.Zero,10,0x04ff,4);}
    double elapsed=sw.Elapsed.TotalMilliseconds;Pause(20);

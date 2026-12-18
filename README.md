@@ -41,9 +41,10 @@ YAML 須有 matches，支援單一 trigger、選填 label 及純文字 replace�
 - 標準 Windows 文字框會核對游標前的快捷碼再替換。其他程式須能透過 Windows UI Automation 辨認可編輯狀態和文字，無法確認時請從選單搜尋並複製。部分自訂編輯器、中文組字、系統管理員視窗或超長內容可能不支援。一般貼上路徑會用話術取代剪貼簿內容。請在草稿欄先測試多行回覆。
 - 如需移除，先取消登入啟動、結束程式，再移除 %LOCALAPPDATA%\Programs\ReplyNest 與開始功能表捷徑。話術資料獨立保留。
 - 遠端桌面及其他同權限工具逐鍵輸入半形代號也能觸發展開。整段剪貼簿貼上不會觸發。使用巨集時可先暫停自動展開。引擎略過自己送出的按鍵與低完整性來源，仍會核對焦點和游標前的代號。
+- 代號打到一半用 Shift、Ctrl + 空白鍵、Ctrl + Shift、Alt + Shift 或 Win + 空白鍵切換輸入法，可在上一個代號字元後 15 秒內接著打。游標前必須仍是完整的半形代號。若組字已改變代號，請先修正文字。一般逐鍵輸入的間隔上限仍是 3.5 秒。
 
 ## 開發與驗證
 
 Windows x64 安裝 Rust stable 與 Windows SDK（MSVC 使用 rc.exe，GNU 使用 windres，可設 WINDRES 指定路徑），備妥 .NET Framework 4.8，執行 build.cmd。首次建置需連網下載 Cargo.lock 指定的套件與 NuGet YamlDotNet 16.3.0。後者核對 SHA-256 後嵌入管理器，授權見 THIRD-PARTY.txt。安裝包可離線使用。
 
-建置會執行 Rust 及 C# 資料測試。UiTest.exe 驗證管理器試打和排序。外部合成按鍵測試僅在隔離環境執行，會切換前景。請將 APPDATA 指向測試資料根目錄，在 ReplyNest 子資料夾內備妥 phrases.yml，第二筆放上方 :01 開場問候。在同一測試環境啟動 ReplyNest.exe --tray，再為 Bench.exe 設 REPLYNEST_BENCH=1，再依序執行 Bench.exe 與 PickerTest.exe，保持測試框在前景。測試結束請從系統匣退出，關閉測試 shell。
+建置會執行 Rust 及 C# 資料測試。UiTest.exe 驗證管理器試打和排序。外部合成按鍵測試僅在隔離環境執行，會切換前景。請將 APPDATA 指向測試資料根目錄，在 ReplyNest 子資料夾內備妥 phrases.yml，第二筆放上方 :01 開場問候。在同一測試環境啟動 ReplyNest.exe --tray，再為 Bench.exe 設 REPLYNEST_BENCH=1，再依序執行 Bench.exe 與 PickerTest.exe，保持測試框在前景。若要測試切換輸入法，可另設 REPLYNEST_IME_TEST=1，Bench.exe 會在第一輪的 :0 後模擬 Ctrl + Shift，等待 4 秒再送出 1。測試結束請從系統匣退出，關閉測試 shell。
