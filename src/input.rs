@@ -158,6 +158,26 @@ fn before(h: HWND, key: &[u16]) -> Option<(usize, usize)> {
         && text[begin..end] == *key)
         .then_some((begin, end))
 }
+// IMEs can commit WM_CHAR after the key event and lock-state restoration.
+// Never extend the original request or retry a write.
+fn wait_for_text<T>(ready: impl Fn() -> bool, mut read: impl FnMut() -> Option<T>) -> Option<T> {
+    for delay in [0, 5, 12, 20, 32, 50, 80] {
+        if !ready() {
+            return None;
+        }
+        if delay != 0 {
+            sleep(Duration::from_millis(delay));
+            if !ready() {
+                return None;
+            }
+        }
+        if let Some(value) = read() {
+            return Some(value);
+        }
+    }
+    None
+}
+
 fn edit(h: HWND, key: Option<&str>, body: &str, ready: impl Fn() -> bool) -> Option<()> {
     let text = payload(body);
     if !writable(h) || !ready() {
@@ -165,22 +185,7 @@ fn edit(h: HWND, key: Option<&str>, body: &str, ready: impl Fn() -> bool) -> Opt
     }
     let range = if let Some(key) = key {
         let key: Vec<_> = key.encode_utf16().collect();
-        let (begin, end) = before(h, &key).or_else(|| {
-            // The hook can run before the receiving window processes WM_CHAR.
-            // Allow WM_CHAR to run before falling back to a timed retry.
-            std::thread::yield_now();
-            if ready() {
-                if let Some(range) = before(h, &key) {
-                    return Some(range);
-                }
-            }
-            sleep(Duration::from_millis(5));
-            if ready() {
-                before(h, &key)
-            } else {
-                None
-            }
-        })?;
+        let (begin, end) = wait_for_text(&ready, || before(h, &key))?;
         if !ready() || before(h, &key) != Some((begin, end)) || !ready() {
             return None;
         }
@@ -289,16 +294,13 @@ fn automation(
                 return false;
             }
         }
-        if !verify(&element, key).unwrap_or(false) {
-            if key.is_none() || !ready() {
-                return false;
-            }
-            sleep(Duration::from_millis(22));
-            if !ready() || !verify(&element, key).unwrap_or(false) {
-                return false;
-            }
-        }
-        if !ready() {
+        let verified = || verify(&element, key).unwrap_or(false).then_some(());
+        let confirmed = if key.is_some() {
+            wait_for_text(&ready, verified)
+        } else {
+            verified()
+        };
+        if confirmed.is_none() || !ready() {
             return false;
         }
         let Some(sequence) = copy_sequence(body) else {
@@ -425,6 +427,28 @@ mod tests {
         let next = copy_sequence("ReplyNest other").unwrap();
         assert_ne!(next, first);
         assert_eq!(next, unsafe { GetClipboardSequenceNumber() });
+    }
+
+    #[test]
+    fn delayed_commit_and_cancel() {
+        let mut reads = 0;
+        let result = wait_for_text(
+            || true,
+            || {
+                reads += 1;
+                (reads == 3).then_some(7)
+            },
+        );
+        assert_eq!(result, Some(7));
+        let valid = std::cell::Cell::new(true);
+        let cancelled = wait_for_text(
+            || valid.get(),
+            || {
+                assert!(valid.replace(false));
+                None::<usize>
+            },
+        );
+        assert_eq!(cancelled, None);
     }
 
     #[test]

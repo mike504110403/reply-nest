@@ -113,8 +113,19 @@ fn character(k: u32, scan: u32, shift: bool, caps: bool) -> Option<u8> {
     letter(k, shift, caps)
 }
 
+// Remote clients may toggle and restore lock keys around each key event.
+// These do not move the caret or change text. Keep both the prefix and any
+// pending replacement alive. The actual character still uses current modifiers.
+fn modifier_only(k: u32) -> bool {
+    [
+        VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL,
+    ]
+    .into_iter()
+    .any(|vk| k == u32::from(vk))
+}
+
 fn key(k: u32, scan: u32) {
-    if matches!(k, 16 | 160 | 161) {
+    if modifier_only(k) {
         return;
     }
     let serial = SERIAL.fetch_add(1, SeqCst) + 1;
@@ -238,6 +249,17 @@ pub fn start(hwnd: isize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lock_sync_preserves_progress_but_navigation_cancels() {
+        for vk in [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_LSHIFT] {
+            assert!(modifier_only(vk.into()));
+        }
+        for vk in [
+            VK_BACK, VK_LEFT, VK_DELETE, VK_CONTROL, VK_MENU, VK_TAB, VK_HOME,
+        ] {
+            assert!(!modifier_only(vk.into()));
+        }
+    }
     #[test]
     fn remote_and_self_input() {
         assert!(accepts_input(LLKHF_INJECTED, 0));
