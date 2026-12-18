@@ -56,7 +56,7 @@ pub fn capture() -> Option<Origin> {
         let client: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let element = client.GetFocusedElement().ok()?;
-        verify(&element, None).ok()?.then_some(Origin {
+        verify(&client, &element, None).ok()?.then_some(Origin {
             element: Some(element),
             _com: Some(com),
         })
@@ -209,8 +209,82 @@ fn edit(h: HWND, key: Option<&str>, body: &str, ready: impl Fn() -> bool) -> Opt
     Some(())
 }
 
+// Chromium can expose a contenteditable as a writable Group with no TextPattern.
+// The nearest document owns the selection. Never infer the caret from Value.
+unsafe fn verify_group(
+    client: &IUIAutomation,
+    field: &IUIAutomationElement,
+    key: &str,
+) -> windows::core::Result<bool> {
+    let walker = client.RawViewWalker()?;
+    let mut parent = field.clone();
+    let pid = field.CurrentProcessId()?;
+    // Ant Messenger 2.1.13 nests the editor fourteen levels deep.
+    for _ in 0..24 {
+        parent = walker.GetParentElement(&parent)?;
+        if parent.CurrentProcessId()? != pid {
+            return Ok(false);
+        }
+        if parent.CurrentControlType()? != UIA_DocumentControlTypeId {
+            continue;
+        }
+        let doc = parent.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+        let bounds = doc.RangeFromChild(field)?;
+        let selections = doc.GetSelection()?;
+        if selections.Length()? != 1 {
+            return Ok(false);
+        }
+        let range = selections.GetElement(0)?;
+        let start = TextPatternRangeEndpoint_Start;
+        let end = TextPatternRangeEndpoint_End;
+        if range.CompareEndpoints(start, &range, end)? != 0
+            || range.CompareEndpoints(end, &bounds, end)? > 0
+        {
+            return Ok(false);
+        }
+        let len = key.len() as i32;
+        if range.MoveEndpointByUnit(start, TextUnit_Character, -len)? != -len {
+            return Ok(false);
+        }
+        let offset = range.CompareEndpoints(start, &bounds, start)?;
+        // At the end of a paragraph Chromium may report the empty caret as
+        // read-only. Require a writable range for the exact characters to delete.
+        if offset < 0
+            || bool::try_from(&range.GetAttributeValue(UIA_IsReadOnlyAttributeId)?).unwrap_or(true)
+        {
+            return Ok(false);
+        }
+        // Check the exact range before extending it to inspect a repeated prefix.
+        if !range
+            .GetText(len + 1)?
+            .as_wide()
+            .iter()
+            .copied()
+            .eq(key.encode_utf16())
+        {
+            return Ok(false);
+        }
+        if offset > 0
+            && (range.MoveEndpointByUnit(start, TextUnit_Character, -1)? != -1
+                || range.CompareEndpoints(start, &bounds, start)? < 0)
+        {
+            return Ok(false);
+        }
+        return Ok(matches_trigger(
+            range.GetText(len + 16)?.as_wide(),
+            key,
+            offset > 0,
+        ));
+    }
+    Ok(false)
+}
+
 // UI Automation can distinguish multiple input elements hosted by one HWND.
-unsafe fn verify(element: &IUIAutomationElement, key: Option<&str>) -> windows::core::Result<bool> {
+unsafe fn verify(
+    client: &IUIAutomation,
+    element: &IUIAutomationElement,
+    key: Option<&str>,
+) -> windows::core::Result<bool> {
     if element.CurrentIsPassword()?.as_bool()
         || !element.CurrentIsEnabled()?.as_bool()
         || !element.CurrentHasKeyboardFocus()?.as_bool()
@@ -225,7 +299,18 @@ unsafe fn verify(element: &IUIAutomationElement, key: Option<&str>) -> windows::
     }
     let text = match element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
         Ok(text) => text,
-        Err(_) => return Ok(value.is_ok() && key.is_none()),
+        Err(_) => {
+            if value.is_err() {
+                return Ok(false);
+            }
+            let Some(key) = key else {
+                return Ok(true);
+            };
+            if element.CurrentControlType()? != UIA_GroupControlTypeId {
+                return Ok(false);
+            }
+            return verify_group(client, element, key);
+        }
     };
     let selections = text.GetSelection()?;
     if selections.Length()? != 1 {
@@ -255,20 +340,20 @@ unsafe fn verify(element: &IUIAutomationElement, key: Option<&str>) -> windows::
         return Ok(false);
     }
     let text = range.GetText(len + 16)?;
-    if text.as_wide().len() >= (len + 16) as usize {
-        return Ok(false);
+    Ok(matches_trigger(text.as_wide(), key, moved != -len))
+}
+fn matches_trigger(text: &[u16], key: &str, preceded: bool) -> bool {
+    if text.len() >= key.len() + 16 {
+        return false;
     }
-    let Some(leading) = text
-        .as_wide()
-        .strip_suffix(&key.encode_utf16().collect::<Vec<_>>()[..])
-    else {
-        return Ok(false);
+    let Some(leading) = text.strip_suffix(&key.encode_utf16().collect::<Vec<_>>()[..]) else {
+        return false;
     };
-    Ok(if moved == -len {
+    if !preceded {
         leading.is_empty()
     } else {
         !leading.is_empty() && leading.last() != Some(&(key.as_bytes()[0] as u16))
-    })
+    }
 }
 
 struct Com;
@@ -307,7 +392,11 @@ fn automation(
                 return false;
             }
         }
-        let verified = || verify(&element, key).unwrap_or(false).then_some(());
+        let verified = || {
+            verify(&client, &element, key)
+                .unwrap_or(false)
+                .then_some(())
+        };
         let confirmed = if key.is_some() {
             wait_for_text(&ready, verified)
         } else {
@@ -326,7 +415,7 @@ fn automation(
         if !client
             .CompareElements(&element, &now)
             .is_ok_and(|same| same.as_bool())
-            || !verify(&now, key).unwrap_or(false)
+            || !verify(&client, &now, key).unwrap_or(false)
             || !ready()
         {
             return false;
@@ -462,6 +551,24 @@ mod tests {
             },
         );
         assert_eq!(cancelled, None);
+    }
+
+    #[test]
+    fn trigger_matches_only_complete_case_sensitive_runs() {
+        let check = |s: &str, k: &str, prior| {
+            matches_trigger(&s.encode_utf16().collect::<Vec<_>>(), k, prior)
+        };
+        assert!(check("+++01", "+++01", false));
+        assert!(check("前+++01", "+++01", true));
+        assert!(check("\u{1f642}:Tk", ":Tk", true));
+        assert!(!check("+++01", "+++01", true));
+        assert!(!check("9+++01", "+++01", false));
+        assert!(!check("++++01", "+++01", true));
+        assert!(!check("::Tk", ":Tk", true));
+        assert!(!check(":tk", ":Tk", false));
+        assert!(!check("++01", "+++01", false));
+        assert!(!check("+++01x", "+++01", true));
+        assert!(!check("0123456789abcdef:Tk", ":Tk", true));
     }
 
     #[test]
