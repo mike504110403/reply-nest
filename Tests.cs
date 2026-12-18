@@ -1,8 +1,41 @@
 ﻿using System;
 using System.IO;
 class Tests{
+ static void CheckTriggers(){
+  string file=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".tmp");
+  try{
+   Trigger loaded=Trigger.Load(file);
+   if(loaded.Prefix!="++"||!loaded.Legacy)throw new Exception("trigger default");
+   foreach(string bad in new[]{"\n1","::\n1","++","++\n","++\n0\n\n","++\n0\nextra",";\ny","+++\n1\r","++++\n1","+#\n1","＋\n1","-\n1","_\n0","x\n1"}){
+    File.WriteAllText(file,bad);
+    loaded=Trigger.Load(file);
+    if(loaded.Prefix!="++"||!loaded.Legacy)throw new Exception("trigger fallback");
+   }
+   File.WriteAllText(file,";;\r\n0\r\n");
+   loaded=Trigger.Load(file);
+   if(loaded.Prefix!=";;"||loaded.Legacy)throw new Exception("CRLF");
+   File.Delete(file);
+   foreach(string symbol in new[]{"++","+++",";;",";",":","&&","\\","\u0060","###"}){
+    new Trigger(symbol,false).Save(file);
+    loaded=Trigger.Load(file);
+    if(File.ReadAllBytes(file)[0]!=symbol[0]||loaded.Prefix!=symbol||loaded.Legacy)throw new Exception("trigger persist");
+    if(loaded.MatchLength("a"+symbol+"01",":01")!=symbol.Length+2||loaded.MatchLength(symbol[0]+symbol+"01",":01")!=0||
+      loaded.MatchLength(":01",":01")!=(symbol==":"?3:0))throw new Exception("exact trigger "+symbol);
+   }
+   var active=new Trigger("+++");
+   if(active.MatchLength(":01",":01")!=3||active.MatchLength("::01",":01")!=0||active.MatchLength("++01",":01")!=0)throw new Exception("alias");
+   var empty=new System.Collections.Generic.List<Phrase>();
+   var rows=Import.Parse("+++01,a,b\n:02,c,d\n03,e,f\n++04,g,h\n:01,i,j",false,empty,active);
+   if(rows.Count!=5||rows[0].Row.Key!=":01"||rows[1].Row.Key!=":02"||rows[2].Row.Key!=":03"||
+      rows.GetRange(0,3).Exists(x=>x.Error!=null)||rows[3].Error==null||rows[4].Error==null)throw new Exception("CSV prefix");
+   var first=Import.Parse("matches:\n - trigger: '+++01'\n   replace: hello",true,empty,active)[0];
+   if(first.Error!=null||first.Row.Key!=":01")throw new Exception("YAML prefix");
+   Console.WriteLine("PASS trigger config, exact prefix, legacy alias, CSV and YAML normalization");
+  }finally{File.Delete(file);}
+ }
  static void Main(string[] args){
   BulkTests.Run();
+  CheckTriggers();
   var a=new Phrase{Key=":01",Title="開場問候",Body="您好，很高興為您服務！"};
   if(args.Length>0&&args[0]=="sample"){
    if(File.Exists(Library.Live))throw new Exception("Already exists");

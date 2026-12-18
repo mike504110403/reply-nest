@@ -39,9 +39,9 @@ partial class Desk {
    preview.Click+=delegate{
     reset(null,null);
     try{
-     var rows=Import.Parse(input.Text,mode.Checked,lib.Rows);
+     var rows=Import.Parse(input.Text,mode.Checked,lib.Rows,trigger);
      foreach(var item in rows){
-      var p=item.Row;int i=grid.Rows.Add(p.Key,p.Title,p.Body,item.Error??"可匯入");
+      var p=item.Row;int i=grid.Rows.Add(item.Error==null?trigger.Display(p.Key):p.Key,p.Title,p.Body,item.Error??"可匯入");
       if(item.Error!=null)grid.Rows[i].DefaultCellStyle.ForeColor=Color.Firebrick;
      }
      batch=rows.Where(x=>x.Error==null).Select(x=>x.Row).ToList();

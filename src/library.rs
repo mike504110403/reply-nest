@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 #[derive(Debug, Clone)]
 pub struct Phrase {
     pub key: String,
+    pub display: String,
     pub title: String,
     pub body: String,
 }
@@ -12,6 +13,7 @@ struct Node {
 }
 pub struct Library {
     pub rows: Vec<Phrase>,
+    pub trigger: crate::trigger::Trigger,
     nodes: Vec<Node>,
 }
 type Result<T> = std::result::Result<T, ()>;
@@ -19,15 +21,21 @@ impl Library {
     pub fn empty() -> Self {
         Self {
             rows: vec![],
+            trigger: Default::default(),
             nodes: vec![Node::default()],
         }
     }
     pub fn read(path: &Path) -> Result<Self> {
-        match fs::read_to_string(path) {
+        let mut lib = match fs::read_to_string(path) {
             Ok(s) => Self::parse(&s),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::empty()),
             Err(_) => Err(()),
+        }?;
+        lib.trigger = crate::trigger::Trigger::read(&path.with_file_name("trigger.txt"));
+        for row in &mut lib.rows {
+            row.display = lib.trigger.display(&row.key);
         }
+        Ok(lib)
     }
     fn parse(s: &str) -> Result<Self> {
         let mut lib = Self::empty();
@@ -62,11 +70,7 @@ impl Library {
                 return Err(());
             }
             let code = key.strip_prefix(':').ok_or(())?;
-            if !(1..=32).contains(&code.len())
-                || !code
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            {
+            if !(1..=32).contains(&code.len()) || !code.bytes().all(crate::trigger::code) {
                 return Err(());
             }
             let mut n = 0;
@@ -84,7 +88,12 @@ impl Library {
                 return Err(());
             }
             lib.nodes[n].hit = Some(lib.rows.len());
-            lib.rows.push(Phrase { key, title, body });
+            lib.rows.push(Phrase {
+                key,
+                title,
+                body,
+                display: String::new(),
+            });
         }
         if pins > lib.rows.len() || lib.rows.is_empty() {
             return Err(());

@@ -29,7 +29,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn matches(term: &str, fields: [&str; 3]) -> bool {
+fn matches<const N: usize>(term: &str, fields: [&str; N]) -> bool {
     term.is_empty() || fields.into_iter().any(|s| s.to_lowercase().contains(term))
 }
 
@@ -149,7 +149,7 @@ impl Picker<'_> {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| matches(&term, [&r.key, &r.title, &r.body]))
+            .filter(|(_, r)| matches(&term, [&r.display, &r.key, &r.title, &r.body]))
             .map(|(i, _)| i)
             .collect();
         let n = hits.len();
@@ -237,7 +237,7 @@ impl Picker<'_> {
         label(
             dc,
             &self.title,
-            &row.key,
+            &row.display,
             RECT {
                 left: width - 134,
                 top: 6,

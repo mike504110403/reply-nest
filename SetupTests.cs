@@ -25,6 +25,7 @@ class SetupTests {
   Directory.CreateDirectory(library);
   Environment.SetEnvironmentVariable("APPDATA",Path.GetDirectoryName(library));
   var data=Path.Combine(library,"phrases.yml");
+  var trigger=Path.Combine(library,"trigger.txt");
   string expected="# ReplyNest v1 pinned=1\nmatches:\n  - trigger: \":Tk\"\n    label: \"測試\"\n    replace: \"您好！\"\n    force_mode: clipboard\n";
   Action<string> launch=delegate(string target){
    Check(target==exe&&Embedded(exe)&&Embedded(ui),"exact packaged executable pair");
@@ -37,6 +38,7 @@ class SetupTests {
   try{
    Setup.Install(dir,programs,launch);
    Check(!File.Exists(data),"clean first install");
+   File.WriteAllText(trigger,"+++\n0\n");
    File.WriteAllText(data,expected);File.WriteAllText(data+".bak","previous");
    File.WriteAllText(exe,"v1");File.Delete(ui);
    var oldLink=File.ReadAllBytes(shortcut);
@@ -63,11 +65,12 @@ class SetupTests {
     catch(IOException){Check(File.ReadAllText(ui)=="old manager","locked engine restores manager");}
    }
    Setup.Install(dir,programs,launch);
+   Check(File.ReadAllText(trigger)=="+++\n0\n","preserve custom trigger");
    Check(File.ReadAllText(data)==expected&&File.ReadAllText(data+".bak")=="previous","preserve phrases, pins and backup");
    Check(Directory.GetFiles(dir).Length==4&&Directory.GetFiles(programs).Length==1,"no installer leftovers");
   }finally{
    // Only clean this test's known files. Never recursively remove a profile.
-   foreach(var path in new[]{exe,ui,shortcut,data,data+".bak",keep,stale,Path.Combine(dir,"phrases.yml")})
+   foreach(var path in new[]{exe,ui,shortcut,data,trigger,data+".bak",keep,stale,Path.Combine(dir,"phrases.yml")})
     if(File.Exists(path))File.Delete(path);
    foreach(var path in new[]{dir,programs,library,Path.GetDirectoryName(dir),Path.GetDirectoryName(library),root})
     if(Directory.Exists(path)&&Directory.GetFileSystemEntries(path).Length==0)Directory.Delete(path);

@@ -5,6 +5,7 @@ use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_ME
 mod input;
 mod library;
 mod picker;
+mod trigger;
 use library::{Library, Phrase};
 use std::{
     env,
@@ -201,6 +202,7 @@ unsafe fn menu(h: HWND) -> u32 {
         5,
         w!("登入時啟動"),
     );
+    AppendMenuW(settings, 0, 8, w!("觸發符號…"));
     AppendMenuW(settings, 0, 6, w!("開啟話術資料夾"));
     AppendMenuW(m, MF_POPUP, settings as _, w!("設定"));
     AppendMenuW(m, MF_SEPARATOR, 0, null());
@@ -381,7 +383,7 @@ unsafe fn run() {
             }
         }
         match cmd {
-            1 | 3 => {
+            1 | 3 | 8 => {
                 let running = child
                     .as_mut()
                     .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
@@ -396,7 +398,11 @@ unsafe fn run() {
                     );
                 } else {
                     match editor()
-                        .arg(if cmd == 3 { "--import" } else { "--open" })
+                        .arg(match cmd {
+                            3 => "--import",
+                            8 => "--trigger",
+                            _ => "--open",
+                        })
                         .spawn()
                     {
                         Ok(c) => {

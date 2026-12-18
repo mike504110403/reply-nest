@@ -33,6 +33,7 @@ partial class Desk {
   if(m.Msg==Restore&&Restore!=0&&Visible&&Enabled){
    WindowState=FormWindowState.Normal;Activate();BringToFront();
    if(m.WParam.ToInt32()==3)BeginInvoke((Action)ImportRows);
+   if(m.WParam.ToInt32()==8)BeginInvoke((Action)ConfigureTrigger);
   }
   base.WndProc(ref m);
  }
@@ -72,6 +73,7 @@ partial class Desk {
   expand.Click+=delegate{Notify(Toggle);};
   var settings=new ToolStripMenuItem("設定");
   menu.Items.Add(settings);
+  settings.DropDownItems.Add("觸發符號…",null,delegate{BeginInvoke((Action)ConfigureTrigger);});
   var startup=new SwitchItem("登入時啟動");
   settings.DropDownItems.Add(startup);
   settings.DropDownOpening+=delegate{
@@ -113,6 +115,7 @@ partial class Desk {
    lib.Saved+=delegate{Notify(Reload);};
    Notify(Reload);DisplayState(false,false);SyncState();
    if(Array.IndexOf(Environment.GetCommandLineArgs(),"--import")>=0)BeginInvoke((Action)ImportRows);
+   if(Array.IndexOf(Environment.GetCommandLineArgs(),"--trigger")>=0)BeginInvoke((Action)ConfigureTrigger);
   }else DisplayState(true,true);
  }
 }

@@ -26,7 +26,8 @@ partial class Desk {
  }
  public static void TestEntry(){
   Application.EnableVisualStyles();
-  var lib=new Library(Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".yml"));
+  var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString()));
+  var lib=new Library(Path.Combine(dir.FullName,"phrases.yml"));
   var p=new Phrase{Key=":01",Title="開場問候",Body="您好，很高興為您服務！"};
   lib.Rows.Add(p);lib.Rows.Add(new Phrase{Key=":Tk",Title="查詢進度",Body="請稍候，我們正在查詢。"});
   lib.Rows.Add(new Phrase{Key=":tk",Title="lower",Body="lowercase"});
@@ -75,6 +76,33 @@ partial class Desk {
    Check(f.trial.Text.EndsWith(p.Key),"pause");f.trial.Clear();
    f.DisplayState(true,true);Check(f.toggle.Checked&&f.running,"resume");
    f.body.Text="draft";
+   Check(f.hint.Text.Contains("++01")&&f.list.GetItemText(p).StartsWith("++01"),"default prefix");
+   bool previewOk=false,invalidBlocked=false;
+   f.BeginInvoke((Action)delegate{
+    var dialog=f.OwnedForms.Single();
+    var combo=dialog.Controls.OfType<ComboBox>().Single();
+    var legacy=dialog.Controls.OfType<CheckBox>().Single();
+    var save=(Button)dialog.AcceptButton;
+    combo.Text="++++";invalidBlocked=!save.Enabled;
+    combo.SelectedIndex=combo.Items.IndexOf("+++");legacy.Checked=false;
+    previewOk=save.Enabled&&dialog.Controls.OfType<Label>().Any(label=>label.Text.Contains("+++01")&&!label.Text.Contains(":01"));
+    if(previewOk)save.PerformClick();else dialog.Close();
+   });
+   f.ConfigureTrigger();
+   Check(invalidBlocked&&previewOk&&Trigger.Load(lib.TriggerPath).Prefix=="+++","trigger dialog validation, preview and save");
+   Check(f.dirty&&f.current==p&&f.body.Text=="draft"&&p.Key==":01"&&!File.Exists(Path.Combine(dir.FullName,"phrases.yml")),"preserve draft and library");
+   Check(f.hint.Text.Contains("+++01")&&f.list.GetItemText(p).StartsWith("+++01"),"refresh prefix");
+   foreach(var query in new[]{"+++01",":01"}){
+    f.search.Text=query;Check(f.list.Items.Count==1&&f.list.Items[0]==p,"search "+query);
+   }
+   f.search.Clear();
+   foreach(var sample in new[]{":01","++01","++++01","+++01"}){
+    f.trial.Clear();f.trial.AppendText("test"+sample);Application.DoEvents();Application.DoEvents();
+    Check(f.trial.Text=="test"+(sample=="+++01"?p.Body:sample),"exact trial "+sample);
+   }
+   f.ApplyTrigger(new Trigger("&&",true));
+   Check(f.hint.Text.Contains("&&01")&&f.list.GetItemText(p).StartsWith("&&01"),"ampersand");
+   f.ApplyTrigger(new Trigger());f.trial.Clear();
    MouseMessage(f.list.Handle,513,(IntPtr)1,(IntPtr)((30<<16)+14));
    MouseMessage(f.list.Handle,512,(IntPtr)1,(IntPtr)((96<<16)+14));
    var esc=Message.Create(f.list.Handle,256,(IntPtr)27,IntPtr.Zero);

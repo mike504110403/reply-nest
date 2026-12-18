@@ -24,21 +24,32 @@ class Bench{
   shell.AppActivate(Process.GetCurrentProcess().Id);f.Activate();t.Focus();Pause(200);
   for(int tries=0;tries<220&&GetForegroundWindow()!=f.Handle;tries++){Pause(100);if(tries%15==0){f.Activate();t.Focus();}}
   Console.WriteLine("foreground {0} form {1} focused {2}",GetForegroundWindow(),f.Handle,t.Focused);
+  string prefix=Environment.GetEnvironmentVariable("REPLYNEST_BENCH_PREFIX")??":";
+  if(!new[]{":",";",";;","+","++","+++"}.Contains(prefix))throw new ArgumentException("Unknown test prefix");
+  bool pad=prefix[0]=='+'&&Control.IsKeyLocked(Keys.NumLock);
+  Console.WriteLine("prefix {0} numpad digits {1}",prefix,pad);
   var start=proc.TotalProcessorTime;clock.Restart();
   for(int i=0;i<30;i++){
    t.Clear();Pause(25);int gap=i<15?60:15;
    if(!t.Focused||GetForegroundWindow()!=f.Handle){Console.WriteLine("focus lost");return;}
-   keybd_event(16,42,0,UIntPtr.Zero);Press(186);keybd_event(16,42,2,UIntPtr.Zero);Pause(gap);
-   if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":"){Console.WriteLine("prefix missed");return;}
-   Press(48);Pause(gap);
-   if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":0"){Console.WriteLine("second key missed");return;}
+   bool keypad=prefix[0]=='+'&&i%2==0;
+   foreach(char c in prefix){
+    if(!t.Focused||GetForegroundWindow()!=f.Handle)return;
+    if(keypad)Press(107);
+    else if(c==';')Press(186);
+    else{keybd_event(16,42,0,UIntPtr.Zero);Press((byte)(c=='+'?187:186));keybd_event(16,42,2,UIntPtr.Zero);}
+    Pause(gap);
+   }
+   if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=prefix){Console.WriteLine("prefix missed");return;}
+   Press((byte)(keypad&&pad?96:48));Pause(gap);
+   if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=prefix+"0"){Console.WriteLine("second key missed");return;}
    if(i==0 && Environment.GetEnvironmentVariable("REPLYNEST_IME_TEST")=="1"){
     keybd_event(17,29,0,UIntPtr.Zero);Press(16);keybd_event(17,29,2,UIntPtr.Zero);
     Pause(4000);
-    if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=":0"){Console.WriteLine("switch changed target");return;}
+    if(!t.Focused||GetForegroundWindow()!=f.Handle||t.Text!=prefix+"0"){Console.WriteLine("switch changed target");return;}
     Console.WriteLine("resume after Ctrl+Shift and 4s pause");
    }
-   var sw=Stopwatch.StartNew();Press(49);
+   var sw=Stopwatch.StartNew();Press((byte)(keypad&&pad?97:49));
    while(t.Text!=row.Body&&sw.ElapsedMilliseconds<900){Application.DoEvents();if(t.Text!=row.Body)MsgWaitForMultipleObjectsEx(0,IntPtr.Zero,10,0x04ff,4);}
    double elapsed=sw.Elapsed.TotalMilliseconds;Pause(20);
    if(t.Text!=row.Body){Console.WriteLine("miss length {0}",t.TextLength);return;}

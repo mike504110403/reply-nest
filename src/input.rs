@@ -20,7 +20,7 @@ use windows_sys::{
 };
 
 pub fn expand(target: isize, key: &str, body: &str, valid: impl Fn() -> bool) -> bool {
-    if !key.starts_with(':') || !(2..=33).contains(&key.len()) || !key.is_ascii() {
+    if !crate::trigger::valid_key(key) {
         return false;
     }
     replace(target, Some(key), body, valid, None)
@@ -155,7 +155,8 @@ fn before(h: HWND, key: &[u16]) -> Option<(usize, usize)> {
     let mut text = vec![0u16; end + 1];
     let begin = pos - key.len();
     (send(h, WM_GETTEXT, text.len(), text.as_mut_ptr() as isize)? == end
-        && text[begin..end] == *key)
+        && text[begin..end] == *key
+        && (begin == 0 || text[begin - 1] != key[0]))
         .then_some((begin, end))
 }
 // IMEs can commit WM_CHAR after the key event and lock-state restoration.
@@ -247,15 +248,27 @@ unsafe fn verify(element: &IUIAutomationElement, key: Option<&str>) -> windows::
         return Ok(false);
     }
     let len = key.len() as i32;
-    if range.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -len)? != -len {
+    // Include a preceding character to reject a longer run even after timeout.
+    let moved =
+        range.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -len - 1)?;
+    if moved != -len && moved != -len - 1 {
         return Ok(false);
     }
-    Ok(range
-        .GetText(len + 1)?
+    let text = range.GetText(len + 16)?;
+    if text.as_wide().len() >= (len + 16) as usize {
+        return Ok(false);
+    }
+    let Some(leading) = text
         .as_wide()
-        .iter()
-        .copied()
-        .eq(key.encode_utf16()))
+        .strip_suffix(&key.encode_utf16().collect::<Vec<_>>()[..])
+    else {
+        return Ok(false);
+    };
+    Ok(if moved == -len {
+        leading.is_empty()
+    } else {
+        !leading.is_empty() && leading.last() != Some(&(key.as_bytes()[0] as u16))
+    })
 }
 
 struct Com;
@@ -509,6 +522,11 @@ mod tests {
             send(h, EM_SETSEL, 0, 1).unwrap();
             assert_eq!(edit(h, None, "新", || true), Some(()));
             assert_eq!(contents(), "新句，點！\r\n二\r\n三後");
+            send(h, WM_SETTEXT, 0, w!("前+++01後") as isize).unwrap();
+            send(h, EM_SETSEL, 6, 6).unwrap();
+            assert_eq!(edit(h, Some("++01"), "wrong", || true), None);
+            assert_eq!(edit(h, Some("+++01"), "ok", || true), Some(()));
+            assert_eq!(contents(), "前ok後");
             DestroyWindow(h);
 
             let h = CreateWindowExW(

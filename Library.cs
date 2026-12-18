@@ -12,6 +12,7 @@ class Phrase {
 class Library {
  public static string Live=Path.Combine(Environment.GetEnvironmentVariable("APPDATA"),@"ReplyNest\phrases.yml");
  readonly string path;
+ public string TriggerPath{get{return Path.Combine(Path.GetDirectoryName(path),"trigger.txt");}}
  public bool IsLive{get{return path==Live;}}
  public event Action Saved;
  string original;
@@ -47,7 +48,7 @@ class Library {
  }
  public void Upgrade(){if(original!=null&&Encode(Rows,PinnedCount)!=original)Write(Rows,PinnedCount);}
  public static void Validate(List<Phrase> copy,Phrase next){
-   if(String.IsNullOrEmpty(next.Key)||!Regex.IsMatch(next.Key,@"\A:[a-zA-Z0-9_-]{1,32}\z"))throw new ArgumentException("快捷碼請用半形冒號開頭，接英文字母、數字、- 或 _。");
+   if(String.IsNullOrEmpty(next.Key)||!Regex.IsMatch(next.Key,@"\A:[a-zA-Z0-9_-]{1,32}\z"))throw new ArgumentException("快捷碼請使用 1～32 個英文字母、數字、- 或 _。");
    if(String.IsNullOrWhiteSpace(next.Title)||String.IsNullOrWhiteSpace(next.Body))throw new ArgumentException("請填寫名稱和回覆內容。");
    if(next.Body.Contains("{{")||next.Body.Contains("$|$")||Regex.IsMatch(next.Body,@"[\x00-\x08\x0b\x0c\x0e-\x1f]"))throw new ArgumentException("僅支援純文字，請移除控制字元、{{ 或 $|$。");
    var keys=copy.Select(x=>x.Key);

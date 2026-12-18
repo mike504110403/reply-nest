@@ -22,7 +22,7 @@ sealed class DragCard:Form {
  protected override CreateParams CreateParams{
   get{var p=base.CreateParams;p.ExStyle|=0x08000000|0x80|0x20;return p;}
  }
- public void Follow(Control host,Point pos,Phrase source,string action){
+ public void Follow(Control host,Point pos,string label,string action){
   var cursor=host.PointToScreen(pos);
   var bounds=Screen.FromPoint(cursor).WorkingArea;
   int x=cursor.X+18;
@@ -30,7 +30,7 @@ sealed class DragCard:Form {
   int y=cursor.Y+36;
   if(y+Height>bounds.Bottom)y=cursor.Y-Height-36;
   Location=new Point(Math.Max(bounds.Left,x),Math.Max(bounds.Top,y));
-  if(!Visible){title.Text=source.Key+"   "+source.Title;destination.Text=action;Show(host.FindForm());}
+  if(!Visible){title.Text=label;destination.Text=action;Show(host.FindForm());}
   else if(destination.Text!=action)destination.Text=action;
  }
 }
@@ -92,7 +92,7 @@ sealed class PhraseList:ListBox {
   if(card==null)card=new DragCard();
   string action=allowed?"↔  第 "+(i+1)+" 筆  ·  "+((Phrase)Items[i]).Title:
    i>=0?"置頂與一般話術分開排序":same?"拖到另一筆話術交換位置":"放開取消";
-  card.Follow(this,p,(Phrase)Items[source],action);
+  card.Follow(this,p,GetItemText(Items[source]),action);
  }
  protected override void WndProc(ref Message m){
   const int Down=0x201,Up=0x202,Double=0x203,Move=0x200;

@@ -12,13 +12,18 @@ class Item {
  public Item(Phrase row,string error=null){Row=row;Error=error;}
 }
 class Import {
- public static List<Item> Parse(string data,bool yaml,List<Phrase> existing){
+ public static List<Item> Parse(string data,bool yaml,List<Phrase> existing,Trigger trigger=null){
   if(data.Length>1000000)throw new Exception("檔案過大，請拆成 1 MB 以下。");
   var rows=yaml?Yaml(data):Table(data);
+  trigger=trigger??new Trigger(":");
   if(rows.Count>2000)throw new Exception("每次最多 2,000 筆。");
   var all=new List<Phrase>(existing);
   foreach(var it in rows){
    if(it.Error!=null)continue;
+   if(it.Row.Key!=null){
+    var k=trigger.Canonical(it.Row.Key);
+    it.Row.Key=yaml||k.StartsWith(":",StringComparison.Ordinal)?k:":"+k;
+   }
    try{Library.Validate(all,it.Row);all.Add(it.Row);}
    catch(ArgumentException e){it.Error=e.Message;}
   }
@@ -48,7 +53,7 @@ class Import {
     first=false;
     if(a.Length!=3){results.Add(new Item(new Phrase{Key=a[0]},"需要三欄"));continue;}
     var k=a[0].Trim();
-    results.Add(new Item(new Phrase{Key=k.StartsWith(":")?k:":"+k,Title=a[1].Trim(),Body=a[2]}));
+    results.Add(new Item(new Phrase{Key=k,Title=a[1].Trim(),Body=a[2]}));
    }
   }
   return results;

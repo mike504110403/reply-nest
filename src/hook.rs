@@ -1,4 +1,4 @@
-use crate::{input, Library};
+use crate::{input, trigger, Library};
 use std::{
     cell::Cell,
     mem::{size_of, zeroed},
@@ -29,6 +29,7 @@ struct Job {
     serial: u64,
     lib: Arc<Library>,
     index: usize,
+    colon: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub struct Target {
@@ -78,6 +79,7 @@ pub fn load(lib: Arc<Library>) {
 struct Progress {
     target: Target,
     node: usize,
+    run: Run,
     when: Instant,
     switching: bool,
     serial: u64,
@@ -106,12 +108,54 @@ fn character(k: u32, scan: u32, shift: bool, caps: bool) -> Option<u8> {
     if k == VK_PACKET as u32 {
         return u8::try_from(scan)
             .ok()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'-'));
+            .filter(|c| trigger::code(*c) || trigger::symbol(*c));
     }
-    if k == VK_OEM_1 as u32 && shift {
-        return Some(b':');
-    }
-    letter(k, shift, caps)
+    letter(k, shift, caps).or_else(|| punctuation(k, shift))
+}
+
+fn punctuation(k: u32, shift: bool) -> Option<u8> {
+    Some(match k {
+        49..=56 if shift => b"!@#$%^&*"[(k - 49) as usize],
+        106 => b'*',
+        107 => b'+',
+        111 => b'/',
+        186 => {
+            if shift {
+                b':'
+            } else {
+                b';'
+            }
+        }
+        187 => {
+            if shift {
+                b'+'
+            } else {
+                b'='
+            }
+        }
+        191 => {
+            if shift {
+                b'?'
+            } else {
+                b'/'
+            }
+        }
+        192 => {
+            if shift {
+                b'~'
+            } else {
+                b'\x60'
+            }
+        }
+        220 => {
+            if shift {
+                b'|'
+            } else {
+                b'\\'
+            }
+        }
+        _ => return None,
+    })
 }
 
 // Remote clients may toggle and restore lock keys around each key event.
@@ -160,6 +204,24 @@ fn switch_key(k: u32, ctrl: bool, alt: bool, win: bool) -> bool {
     .any(|vk| u32::from(vk) == k)
 }
 
+#[derive(Clone, Copy)]
+struct Run {
+    symbol: u8,
+    count: u8,
+}
+impl Run {
+    fn next(previous: Option<Self>, symbol: u8) -> Self {
+        // Keep overflow until the run ends. Never match a suffix of +++ as ++.
+        let count = previous
+            .filter(|r| r.symbol == symbol)
+            .map_or(1, |r| r.count.saturating_add(1));
+        Self { symbol, count }
+    }
+    fn complete(self, trigger: trigger::Trigger) -> bool {
+        trigger.required(self.symbol) == Some(self.count)
+    }
+}
+
 fn key(k: u32, scan: u32) {
     if modifier_only(k) {
         if matches!(k, 16 | 160 | 161) {
@@ -174,7 +236,7 @@ fn key(k: u32, scan: u32) {
     let old = STATE.take();
     if !ACTIVE.load(SeqCst)
         || SEARCH.load(SeqCst)
-        || (old.is_none() && k != VK_OEM_1 as u32 && k != VK_PACKET as u32)
+        || (old.is_none() && k != VK_PACKET as u32 && punctuation(k, true).is_none())
     {
         return;
     }
@@ -201,10 +263,20 @@ fn key(k: u32, scan: u32) {
     let Some(c) = character(k, scan, down(16), unsafe { GetKeyState(20) } & 1 != 0) else {
         return;
     };
-    if c == b':' {
+    if old.is_none() && !trigger::symbol(c) {
+        return;
+    }
+    let Some(lib) = LIB.get().and_then(|l| l.try_read().ok()) else {
+        return;
+    };
+    if lib.trigger.required(c).is_some() {
         if let Some(target) = Target::current().filter(|t| t.pid != EDITOR.load(SeqCst)) {
+            let previous = old.filter(|p| {
+                p.node == 0 && p.target == target && p.can_continue(serial, Instant::now())
+            });
             STATE.set(Some(Progress {
                 target,
+                run: Run::next(previous.map(|p| p.run), c),
                 node: 0,
                 when: Instant::now(),
                 switching: false,
@@ -217,9 +289,9 @@ fn key(k: u32, scan: u32) {
     if !p.can_continue(serial, Instant::now()) || Target::current() != Some(p.target) {
         return;
     }
-    let Some(lib) = LIB.get().and_then(|l| l.try_read().ok()) else {
+    if !p.run.complete(lib.trigger) {
         return;
-    };
+    }
     if let Some((node, hit)) = lib.step(p.node, c) {
         if let Some(index) = hit {
             if let Some(q) = JOBS.get() {
@@ -227,6 +299,7 @@ fn key(k: u32, scan: u32) {
                     target: p.target,
                     serial,
                     lib: lib.clone(),
+                    colon: p.run.symbol == b':',
                     index,
                 });
             }
@@ -234,6 +307,7 @@ fn key(k: u32, scan: u32) {
             STATE.set(Some(Progress {
                 target: p.target,
                 node,
+                run: p.run,
                 when: Instant::now(),
                 switching: false,
                 serial,
@@ -276,7 +350,12 @@ pub fn start(hwnd: isize) -> bool {
             }
             if valid()
                 && !down(16)
-                && !input::expand(job.target.top, &row.key, &row.body, valid)
+                && !input::expand(
+                    job.target.top,
+                    if job.colon { &row.key } else { &row.display },
+                    &row.body,
+                    valid,
+                )
                 && valid()
             {
                 PostMessageW(hwnd as _, crate::FAILED, 0, 0);
@@ -332,6 +411,10 @@ mod tests {
                 pid: 3,
             },
             node: 1,
+            run: Run {
+                symbol: b':',
+                count: 1,
+            },
             when: now,
             serial: 41,
             switching: false,
@@ -368,7 +451,25 @@ mod tests {
         assert_eq!(packet(0x013a), None);
         assert_eq!(packet(32), None);
         assert_eq!(character(186, 0, true, false), Some(b':'));
-        assert_eq!(character(186, 0, false, false), None);
+        assert_eq!(character(186, 0, false, false), Some(b';'));
+        assert_eq!(character(107, 0, false, false), Some(b'+'));
+        assert_eq!(character(187, 0, true, false), Some(b'+'));
+        assert_eq!(packet(43), Some(b'+'));
+    }
+    #[test]
+    fn exact_run() {
+        let trigger = trigger::Trigger::default();
+        let mut run = Run::next(None, b'+');
+        assert!(!run.complete(trigger));
+        run = Run::next(Some(run), b'+');
+        assert!(run.complete(trigger));
+        for _ in 0..300 {
+            run = Run::next(Some(run), b'+');
+            assert!(!run.complete(trigger));
+        }
+        run = Run::next(Some(run), b':');
+        assert!(run.complete(trigger));
+        assert!(!Run::next(Some(run), b':').complete(trigger));
     }
     #[test]
     fn case_and_keys() {
